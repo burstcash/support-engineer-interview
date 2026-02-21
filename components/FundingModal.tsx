@@ -3,6 +3,10 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { trpc } from "@/lib/trpc/client";
+import { toFormValidate } from "@/lib/validation/refine";
+import { validateFundingAmount, normalizeAmount } from "@/lib/validation/amount";
+import { validateCardNumber } from "@/lib/validation/card";
+import { validateRoutingNumber } from "@/lib/validation/routing";
 
 interface FundingModalProps {
   accountId: number;
@@ -24,6 +28,8 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
     handleSubmit,
     watch,
     formState: { errors },
+    getValues,
+    setValue,
   } = useForm<FundingFormData>({
     defaultValues: {
       fundingType: "card",
@@ -37,15 +43,19 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
     setError("");
 
     try {
-      const amount = parseFloat(data.amount);
+      const amount = parseFloat(data.amount.replace(/,/g, "").trim());
+      if (Number.isNaN(amount) || amount <= 0) {
+        setError("Amount must be greater than $0.00.");
+        return;
+      }
 
       await fundAccountMutation.mutateAsync({
         accountId,
         amount,
         fundingSource: {
           type: data.fundingType,
-          accountNumber: data.accountNumber,
-          routingNumber: data.routingNumber,
+          accountNumber: data.fundingType === "card" ? data.accountNumber.replace(/\D/g, "") : data.accountNumber,
+          routingNumber: data.fundingType === "bank" ? data.routingNumber : undefined,
         },
       });
 
@@ -56,35 +66,27 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
   };
 
   return (
-    <div className="fixed inset-0 bg-gray-500 bg-opacity-75 flex items-center justify-center p-4">
-      <div className="bg-white rounded-lg max-w-md w-full p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">Fund Your Account</h3>
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-surface rounded-lg max-w-md w-full p-6">
+        <h3 className="text-lg font-medium text-foreground mb-4">Fund Your Account</h3>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700">Amount</label>
+            <label className="block text-sm font-medium text-muted">Amount</label>
             <div className="mt-1 relative rounded-md shadow-sm">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                <span className="text-gray-500 sm:text-sm">$</span>
+                <span className="text-muted sm:text-sm">$</span>
               </div>
               <input
                 {...register("amount", {
-                  required: "Amount is required",
-                  pattern: {
-                    value: /^\d+\.?\d{0,2}$/,
-                    message: "Invalid amount format",
-                  },
-                  min: {
-                    value: 0.0,
-                    message: "Amount must be at least $0.01",
-                  },
-                  max: {
-                    value: 10000,
-                    message: "Amount cannot exceed $10,000",
+                  validate: toFormValidate(validateFundingAmount),
+                  onBlur: () => {
+                    const v = getValues("amount");
+                    if (v) setValue("amount", normalizeAmount(v), { shouldValidate: true });
                   },
                 })}
                 type="text"
-                className="pl-7 block w-full rounded-md border-gray-300 focus:ring-blue-500 focus:border-blue-500 sm:text-sm p-2 border"
+                className="form-input pl-7 block w-full rounded-md border focus:ring-blue-500 focus:border-blue-500 sm:text-sm p-2"
                 placeholder="0.00"
               />
             </div>
@@ -92,7 +94,7 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Funding Source</label>
+            <label className="block text-sm font-medium text-muted mb-2">Funding Source</label>
             <div className="space-y-2">
               <label className="flex items-center">
                 <input {...register("fundingType")} type="radio" value="card" className="mr-2" />
@@ -106,25 +108,21 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700">
+            <label className="block text-sm font-medium text-muted">
               {fundingType === "card" ? "Card Number" : "Account Number"}
             </label>
             <input
               {...register("accountNumber", {
                 required: `${fundingType === "card" ? "Card" : "Account"} number is required`,
-                pattern: {
-                  value: fundingType === "card" ? /^\d{16}$/ : /^\d+$/,
-                  message: fundingType === "card" ? "Card number must be 16 digits" : "Invalid account number",
-                },
-                validate: {
-                  validCard: (value) => {
-                    if (fundingType !== "card") return true;
-                    return value.startsWith("4") || value.startsWith("5") || "Invalid card number";
-                  },
+                validate: (value) => {
+                  if (fundingType === "card") return validateCardNumber(value ?? "") ?? true;
+                  if (!value?.trim()) return "Account number is required.";
+                  if (!/^\d+$/.test((value ?? "").replace(/\s/g, ""))) return "Account number can only contain digits.";
+                  return true;
                 },
               })}
               type="text"
-              className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
+              className="form-input mt-1 block w-full rounded-md border shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2"
               placeholder={fundingType === "card" ? "1234567812345678" : "123456789"}
             />
             {errors.accountNumber && <p className="mt-1 text-sm text-red-600">{errors.accountNumber.message}</p>}
@@ -132,17 +130,14 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
 
           {fundingType === "bank" && (
             <div>
-              <label className="block text-sm font-medium text-gray-700">Routing Number</label>
+              <label className="block text-sm font-medium text-muted">Routing Number</label>
               <input
                 {...register("routingNumber", {
-                  required: "Routing number is required",
-                  pattern: {
-                    value: /^\d{9}$/,
-                    message: "Routing number must be 9 digits",
-                  },
+                  required: "Routing number is required for bank transfers",
+                  validate: (v) => validateRoutingNumber(v ?? "") ?? true,
                 })}
                 type="text"
-                className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
+                className="form-input mt-1 block w-full rounded-md border shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2"
                 placeholder="123456789"
               />
               {errors.routingNumber && <p className="mt-1 text-sm text-red-600">{errors.routingNumber.message}</p>}
@@ -155,7 +150,7 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+              className="px-4 py-2 text-sm font-medium text-foreground bg-surface border border-border rounded-md hover:opacity-90"
             >
               Cancel
             </button>
